@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Daily Attendance Report Builder</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mu:#5b6573;--bd:#d8dde4;--ac:#2f5597;--acx:#fff;--bad:#c0392b;--warn:#8a5a00;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15181c;--card:#1f242a;--tx:#e8ebef;--mu:#9aa4b2;--bd:#343b44;--ac:#6f9bf0;--acx:#0d1520;--bad:#ff8a7a;--warn:#f0c26a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#15181c;--card:#1f242a;--tx:#e8ebef;--mu:#9aa4b2;--bd:#343b44;--ac:#6f9bf0;--acx:#0d1520;--bad:#ff8a7a;--warn:#f0c26a;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Arial,sans-serif}
+main{max-width:720px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:22px;margin:0 0 4px}p.s{color:var(--mu);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px;margin-bottom:14px}
+label{display:block;font-weight:600;margin-bottom:6px}small{color:var(--mu);display:block;margin-top:4px}
+input[type=file]{width:100%;max-width:100%}
+button{background:var(--ac);color:var(--acx);border:0;border-radius:8px;padding:11px 18px;font:600 15px inherit;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+#msg{margin-top:10px;color:var(--mu)}#msg.err{color:var(--bad)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+h2{font-size:15px;margin:0 0 6px}ul{margin:0;padding-left:18px}li{margin:2px 0}.none{color:var(--mu)}
+.warn{color:var(--warn)}
+</style></head>
+<body><main>
+<h1>Daily Attendance Report Builder</h1>
+<p class="s">Upload the greytHR muster report. Get today’s Villupuram sheet in your monthly attendance format.</p>
+
+<div class="card">
+  <label for="m">1. greytHR “Attendance Muster Info Report” (.xlsx)</label>
+  <input type="file" id="m" accept=".xlsx">
+  <label for="w" style="margin-top:14px">2. Monthly workbook to add the day to (optional)</label>
+  <input type="file" id="w" accept=".xlsx">
+  <small>Leave empty to start a new monthly file. If you pick one (e.g. Oct 2026 - Att.xlsx), the new day is added as its first tab.</small>
+  <div style="margin-top:14px"><button id="go" disabled>Build &amp; download report</button></div>
+  <div id="msg" role="status"></div>
+</div>
+
+<div class="card" id="res" hidden>
+  <div class="grid">
+    <div><h2>On leave / absent</h2><ul id="l1"></ul></div>
+    <div><h2 class="warn">Break above <span id="lim">01:15</span></h2><ul id="l2"></ul></div>
+  </div>
+</div>
+<small>Settings used: location Villupuram only · extra break = more than 1 hour 15 min · absent (no leave applied) shows as “Not Applied”.</small>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script>
+const LOCATION="Villupuram", ALLOWED="01:15", COL_DEPT=4, COL_LOC=6;
+const $=id=>document.getElementById(id);
+const MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const toMin=v=>{const m=/^\s*(\d+):(\d\d)/.exec(String(v==null?"":v));return m?+m[1]*60+ +m[2]:null};
+const txt=c=>{let v=c.value;if(v==null)return"";if(typeof v==="object"){if(v.result!=null)return String(v.result);if(v.richText)return v.richText.map(t=>t.text).join("");return""}return String(v)};
+const pad=n=>String(n).padStart(2,"0");
+let ready={m:false};
+const msg=(t,e)=>{$("msg").textContent=t;$("msg").className=e?"err":""};
+$("m").onchange=()=>{$("go").disabled=!$("m").files.length;msg("")};
+
+async function readMuster(file){
+  const wb=new ExcelJS.Workbook();await wb.xlsx.load(await file.arrayBuffer());
+  const ws=wb.worksheets[0];let day=null;
+  for(let r=1;r<=8&&!day;r++)for(let c=1;c<=24;c++){
+    const m=/^(\d{2}) ([A-Za-z]{3}) (\d{4})$/.exec(txt(ws.getCell(r,c)).trim());
+    if(m){day=new Date(+m[3],MON.findIndex(x=>x.toLowerCase()===m[2].toLowerCase()),+m[1]);break}}
+  if(!day||isNaN(day))throw new Error("Could not find the report date. Is this the Attendance Muster Info Report?");
+  let hdr=0;for(let r=1;r<=12;r++)if(txt(ws.getCell(r,7)).trim()==="Status"){hdr=r;break}
+  if(!hdr)throw new Error("Could not find the Status / In / Out header row.");
+  const cols={};for(let c=1;c<=30;c++){const t=txt(ws.getCell(hdr,c)).trim();if(t)cols[t]=c}
+  for(const n of["Status","In","Out","Work Hours","Actual Work Hours","Break Hours"])if(!cols[n])throw new Error("Column not found in muster: "+n);
+  const recs=[];
+  for(let r=hdr+1;r<=ws.rowCount;r++){
+    const id=txt(ws.getCell(r,1)).trim();
+    if(id.toLowerCase()==="legend")break;if(!id)continue;
+    const g=n=>txt(ws.getCell(r,cols[n])).trim();
+    recs.push({id,name:txt(ws.getCell(r,2)).trim(),dept:txt(ws.getCell(r,COL_DEPT)).trim(),loc:txt(ws.getCell(r,COL_LOC)).trim(),
+      status:g("Status"),tin:g("In"),tout:g("Out"),work:g("Work Hours")||"00:00",actual:g("Actual Work Hours")||"00:00",brk:g("Break Hours")||"00:00"});
+  }
+  return{day,recs};
+}
+function classify(s){
+  const u=s.toUpperCase();
+  if(u==="P"||u==="OD")return[null,"present",null];
+  if(u==="A")return["Absent","absent","Not Applied"];
+  if(u==="R"||u==="OFF")return["Week off","weekoff",null];
+  if(u==="H")return["Holiday","holiday",null];
+  if(/comp|^co$/i.test(s))return["Comp Off","compoff",null];
+  if(u==="?")return["Status unknown","unknown",null];
+  return["On Leave","leave","Applied"];
+}
+const thin={style:"thin"},BD={top:thin,left:thin,bottom:thin,right:thin};
+const fill=c=>({type:"pattern",pattern:"solid",fgColor:{argb:"FF"+c}});
+function build(wb,day,recs){
+  const title=`${pad(day.getDate())}-${MON[day.getMonth()]}-${day.getFullYear()}`;
+  const old=wb.getWorksheet(title);if(old)wb.removeWorksheet(old.id);
+  const ws=wb.addWorksheet(title);ws.orderNo=-1;
+  ["EMP ID","EMP NAME","DEPARTMENT","LOCATION","IN TIME","OUT TIME","TOTAL HOURS","AVG HOURS","BREAK HOURS"].forEach((h,i)=>{
+    const c=ws.getCell(3,i+1);c.value=h;c.font={name:"Calibri",size:11,bold:true,color:{argb:"FFFFFFFF"}};c.fill=fill("2F5597");c.border=BD;c.alignment={vertical:"middle"}});
+  ws.getRow(3).height=30;
+  const lim=toMin(ALLOWED),side=[],extra=[];let r=4;
+  for(const x of recs){
+    if(x.loc.toLowerCase()!==LOCATION.toLowerCase())continue;
+    const[t,kind,st]=classify(x.status),off=kind!=="present";
+    const vals=[x.id,x.name,x.dept,x.loc,off?t:x.tin,off?null:x.tout,off?"00:00":x.work,off?"00:00":x.actual,off?"00:00":x.brk];
+    vals.forEach((v,i)=>{const c=ws.getCell(r,i+1);c.value=v;c.font={name:"Arial",size:10};c.border=BD});
+    if(off)ws.getCell(r,5).font={name:"Arial",size:10,bold:true,color:{argb:["weekoff","holiday","compoff"].includes(kind)?"FF002060":"FFFF0000"}};
+    else if((toMin(x.brk)||0)>lim){ws.getCell(r,9).fill=fill("FFD966");extra.push([x.name,x.brk,toMin(x.brk)-lim])}
+    if(st)side.push([x.name,st]);
+    r++;
+  }
+  ws.autoFilter=`A3:I${Math.max(r-1,4)}`;
+  ws.getCell("L3").value={formula:'TEXT(M3,"ddd")'};
+  ws.getCell("M3").value={formula:`DATE(${day.getFullYear()},${day.getMonth()+1},${day.getDate()})`};
+  ws.getCell("M3").numFmt="dd-mmm-yyyy";
+  for(const a of["L3","M3"]){ws.getCell(a).font={name:"Calibri",size:22,bold:a==="L3"};ws.getCell(a).alignment={horizontal:"center"}}
+  ws.getCell("L3").fill=fill("70AD47");
+  [["L4","Leave "],["M4","Status "]].forEach(([a,t])=>{const c=ws.getCell(a);c.value=t;c.font={name:"Arial",size:10,bold:true};c.fill=fill("FFC000");c.border=BD});
+  side.forEach(([n,s],i)=>{
+    const a=ws.getCell(5+i,12),b=ws.getCell(5+i,13);a.value=n;b.value=s;
+    a.font={name:"Arial",size:10,bold:true,color:{argb:"FFFF0000"}};b.font={name:"Calibri",size:11,bold:true,color:{argb:"FFFF0000"}};
+    b.alignment={horizontal:"center"};a.border=b.border=BD});
+  [10.3,24,15.6,12.4,10.1,12,11.6,11.6,15.9,22,22,14].forEach((w,i)=>ws.getColumn(i+1).width=w);
+  return{title,side,extra,n:r-4};
+}
+function list(el,items,empty){el.replaceChildren();
+  if(!items.length){const li=document.createElement("li");li.className="none";li.textContent=empty;el.append(li);return}
+  items.forEach(t=>{const li=document.createElement("li");li.textContent=t;el.append(li)})}
+
+$("go").onclick=async()=>{
+  $("go").disabled=true;msg("Working…");
+  try{
+    if(typeof ExcelJS==="undefined")throw new Error("The Excel library could not load. Check your internet connection and reload.");
+    const{day,recs}=await readMuster($("m").files[0]);
+    const wb=new ExcelJS.Workbook();let fname=`${MON[day.getMonth()]}_${day.getFullYear()}_-_Att.xlsx`;
+    const wf=$("w").files[0];
+    if(wf){await wb.xlsx.load(await wf.arrayBuffer());fname=wf.name}
+    const{title,side,extra,n}=build(wb,day,recs);
+    list($("l1"),side.map(([a,b])=>`${a} — ${b}`),"Nobody");
+    extra.sort((a,b)=>b[2]-a[2]);
+    list($("l2"),extra.map(([a,b,e])=>`${a} — ${b} (+${pad(Math.floor(e/60))}:${pad(e%60)})`),"Nobody");
+    $("lim").textContent=ALLOWED;$("res").hidden=false;
+    const data=new Blob([await wb.xlsx.writeBuffer()],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+    const url=URL.createObjectURL(data),link=document.createElement("a");
+    link.href=url;link.download=fname;document.body.append(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),4000);
+    msg(`Done: ${title}, ${n} ${LOCATION} employees → ${fname}`);
+  }catch(e){msg(e.message||String(e),true)}
+  finally{$("go").disabled=!$("m").files.length}
+};
+</script></body></html>
